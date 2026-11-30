@@ -312,9 +312,13 @@ function GuardForm({ title, initial, showManage, onClose, onSubmit, onReset, onD
   });
 
   // Custom shift: hiwalay na Start at End (24h sa input), ico-convert sa "h:mm AM/PM - h:mm AM/PM" sa submit.
+  // Bagong guard → DEFAULT na 6:00 AM - 6:00 PM (pwedeng palitan agad ni admin).
+  // Edit → gamitin ang existing shift ng guard.
+  const DEFAULT_START = '06:00'; // 6:00 AM
+  const DEFAULT_END = '18:00';   // 6:00 PM
   const _initShift = initial?.shift && initial.shift !== '—' ? String(initial.shift).split(/[-–—]/) : [];
-  const [startT, setStartT] = useState(shiftTo24(_initShift[0]));
-  const [endT, setEndT] = useState(shiftTo24(_initShift[1]));
+  const [startT, setStartT] = useState(initial ? shiftTo24(_initShift[0]) : DEFAULT_START);
+  const [endT, setEndT] = useState(initial ? shiftTo24(_initShift[1]) : DEFAULT_END);
 
   const onPickPhoto = async (e) => {
     const file = e.target.files?.[0];

@@ -6,20 +6,31 @@
 //
 //   Residents: resident1..resident200 / resident123
 //
-// Data: mula JUNE 2026 hanggang ngayon. 200 residents, daan-daang visitors + deliveries,
-//       batch, linked, active + expected ngayon, complaints, at guard reports.
-//       Address format: "Block 7 Daniel Street" (Bible-themed na street names).
+// Data: NOVEMBER 3 hanggang NOVEMBER 26, 2026 lang (lahat ng petsa — visitors, deliveries,
+//       batch, linked, active, expected, complaints, guard reports).
+//       200 residents. Address format: "Block 7 Daniel Street" (Bible-themed na street names).
 
 const pool = require('./config/db');
 const bcrypt = require('bcrypt');
 
+// Phone ay naka-encrypt sa DB (standing rule). Email ay plain text.
+// Kung iba ang export name sa config/crypto.js, palitan ang "encrypt" dito.
+const cryptoMod = require('./config/crypto');
+const encPhone = (v) => (typeof cryptoMod.encrypt === 'function' ? cryptoMod.encrypt(v) : v);
+
+// ---- DATE RANGE: Nov 3 – Nov 26, 2026 (walang lalabas sa range na ito) ----
+const YEAR = 2026, MONTH = 11;
+const DAY_MIN = 3, DAY_MAX = 26;
+const ACTIVE_DAY = 26; // "ngayon" para sa Active at Expected sa demo = huling araw ng range
 const pad = (n) => String(n).padStart(3, '0');
-function dt(y, m, d, hh = 9, mm = 0) {
-  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')} ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00`;
+const pad2 = (n) => String(n).padStart(2, '0');
+const clampDay = (d) => Math.max(DAY_MIN, Math.min(DAY_MAX, d));
+// Iikot ang araw sa loob ng Nov 3–26 (24 na araw)
+const dayFrom = (seed) => DAY_MIN + (((seed % 24) + 24) % 24);
+function dt(d, hh = 9, mm = 0) {
+  return `${YEAR}-${pad2(MONTH)}-${pad2(clampDay(d))} ${pad2(hh)}:${pad2(mm)}:00`;
 }
-const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-const plusDaysISO = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-const clampDay = (d) => Math.max(1, Math.min(28, d));
+const dateISO = (d) => `${YEAR}-${pad2(MONTH)}-${pad2(clampDay(d))}`;
 
 const RESIDENT_COUNT = 200;
 const RESIDENT_USERS = Array.from({ length: RESIDENT_COUNT }, (_, i) => `resident${i + 1}`);
@@ -152,7 +163,7 @@ async function seed() {
     const residentIds = [];
     for (let i = 0; i < RESIDENT_COUNT; i++) {
       const [u] = await pool.query(`INSERT INTO Users (role_id, username, password_hash) VALUES (3, ?, ?)`, [RESIDENT_USERS[i], residentPw]);
-      const phone = `0917${String(1000000 + i).slice(-7)}`;
+      const phone = encPhone(`0917${String(1000000 + i).slice(-7)}`);
       const [r] = await pool.query(
         `INSERT INTO Residents (user_id, full_name, unit_address, phone_number, email) VALUES (?, ?, ?, ?, ?)`,
         [u.insertId, fullName(i), addressFor(i), phone, `resident${i + 1}.sentricore@gmail.com`]
@@ -160,20 +171,19 @@ async function seed() {
       residentIds.push(r.insertId);
     }
 
-    console.log('🌱 Seeding visits + deliveries (June–present)...');
+    console.log(`🌱 Seeding visits + deliveries (Nov ${DAY_MIN}–${DAY_MAX}, ${YEAR})...`);
     let vCount = 0, dCount = 0;
     const vPass = () => `V-${pad(++vCount)}`;
     const dPass = () => `D-${pad(++dCount)}`;
 
-    async function seedCompletedVisit(resId, name, y, m, d, hh, isDelivery = false, gi = 0) {
+    async function seedCompletedVisit(resId, name, day, hh, isDelivery = false, gi = 0) {
       const type = isDelivery ? 'Delivery' : 'Single';
       const vtype = isDelivery ? 'Delivery' : 'Visitor';
       const purpose = isDelivery ? 'Package delivery' : 'Family visit';
-      const expDate = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
       const [reg] = await pool.query(
         `INSERT INTO VisitorRegistrations (resident_id, registration_type, order_id, purpose, expected_date, status)
          VALUES (?, ?, ?, ?, ?, 'Departed')`,
-        [resId, type, isDelivery ? `PH-${y}${m}${d}-${dCount + 1}` : null, purpose, expDate]
+        [resId, type, isDelivery ? `PH-${YEAR}${pad2(MONTH)}${pad2(day)}-${dCount + 1}` : null, purpose, dateISO(day)]
       );
       await pool.query(`INSERT INTO VisitorRegistrationDetails (registration_id, visitor_name) VALUES (?, ?)`, [reg.insertId, name]);
       await pool.query(
@@ -181,26 +191,27 @@ async function seed() {
           (resident_id, guard_id, exit_guard_id, gate_id, registration_id, visitor_name, visitor_type, purpose, plate_number, pass_number, entry_time, exit_time, status)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completed')`,
         [resId, GID[gi], GID[(gi + 1) % 2], GATE[gi], reg.insertId, name.toUpperCase(), vtype, purpose,
-         null, isDelivery ? dPass() : vPass(), dt(y, m, d, hh, 0), dt(y, m, d, hh + 2, 0)]
+         null, isDelivery ? dPass() : vPass(), dt(day, hh, 0), dt(day, hh + 2, 0)]
       );
     }
 
     for (let i = 0; i < residentIds.length; i++) {
       const resId = residentIds[i];
       const gi = i % 2;
-      await seedCompletedVisit(resId, visitorName(i, 0), 2026, 6 + (i % 5), clampDay(1 + (i % 27)), 9, false, gi);
-      await seedCompletedVisit(resId, visitorName(i, 1), 2026, 6 + ((i + 3) % 6), clampDay(1 + ((i + 5) % 27)), 13, false, gi);
+      await seedCompletedVisit(resId, visitorName(i, 0), dayFrom(i), 9, false, gi);
+      await seedCompletedVisit(resId, visitorName(i, 1), dayFrom(i + 5), 13, false, gi);
       if (i % 2 === 0) {
-        await seedCompletedVisit(resId, visitorName(i, 2), 2026, 6 + ((i + 1) % 6), clampDay(1 + ((i + 9) % 27)), 15, true, gi);
+        await seedCompletedVisit(resId, visitorName(i, 2), dayFrom(i + 9), 15, true, gi);
       }
     }
 
     // ---- BATCH (resident1), Completed, 3 magkasabay (arrival = linked) ----
     {
       const resId = residentIds[0];
+      const batchDay = 20;
       const [reg] = await pool.query(
         `INSERT INTO VisitorRegistrations (resident_id, registration_type, batch_name, purpose, expected_date, status)
-         VALUES (?, 'Batch', '728', 'Birthday celebration', '2026-09-28', 'Departed')`, [resId]
+         VALUES (?, 'Batch', '728', 'Birthday celebration', ?, 'Departed')`, [resId, dateISO(batchDay)]
       );
       const batchNames = ['Luis Perez', 'Marites Cruz', 'Andoy Reyes'];
       for (const n of batchNames) await pool.query(`INSERT INTO VisitorRegistrationDetails (registration_id, visitor_name) VALUES (?, ?)`, [reg.insertId, n]);
@@ -209,19 +220,19 @@ async function seed() {
         await pool.query(
           `INSERT INTO VisitorTransactions
             (resident_id, guard_id, exit_guard_id, gate_id, registration_id, arrival_id, visitor_name, visitor_type, purpose, pass_number, entry_time, exit_time, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'Visitor', 'Birthday celebration', ?, '2026-09-28 15:00:00', '2026-09-28 20:30:00', 'Completed')`,
-          [resId, GID[0], GID[1], GATE[0], reg.insertId, arr.insertId, n.toUpperCase(), vPass()]
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'Visitor', 'Birthday celebration', ?, ?, ?, 'Completed')`,
+          [resId, GID[0], GID[1], GATE[0], reg.insertId, arr.insertId, n.toUpperCase(), vPass(),
+           dt(batchDay, 15, 0), dt(batchDay, 20, 30)]
         );
       }
     }
 
-    // ---- ACTIVE ngayon: 2 visitors + 1 delivery ----
-    const ny = new Date().getFullYear(), nm = new Date().getMonth() + 1, nd = new Date().getDate();
+    // ---- ACTIVE (nasa loob pa) — petsa = ACTIVE_DAY (Nov 26) ----
     async function seedActive(resId, name, isDelivery, hh) {
       const [reg] = await pool.query(
         `INSERT INTO VisitorRegistrations (resident_id, registration_type, order_id, purpose, expected_date, status)
          VALUES (?, ?, ?, ?, ?, 'Active')`,
-        [resId, isDelivery ? 'Delivery' : 'Single', isDelivery ? 'PH-ACTIVE-01' : null, isDelivery ? 'Package delivery' : 'Family visit', todayISO()]
+        [resId, isDelivery ? 'Delivery' : 'Single', isDelivery ? 'PH-ACTIVE-01' : null, isDelivery ? 'Package delivery' : 'Family visit', dateISO(ACTIVE_DAY)]
       );
       await pool.query(`INSERT INTO VisitorRegistrationDetails (registration_id, visitor_name) VALUES (?, ?)`, [reg.insertId, name]);
       await pool.query(
@@ -229,59 +240,59 @@ async function seed() {
           (resident_id, guard_id, gate_id, registration_id, visitor_name, visitor_type, purpose, plate_number, pass_number, entry_time, status)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active')`,
         [resId, GID[0], GATE[0], reg.insertId, name.toUpperCase(), isDelivery ? 'Delivery' : 'Visitor',
-         isDelivery ? 'Package delivery' : 'Family visit', isDelivery ? 'ABC 1234' : null, isDelivery ? dPass() : vPass(), dt(ny, nm, nd, hh, 15)]
+         isDelivery ? 'Package delivery' : 'Family visit', isDelivery ? 'ABC 1234' : null, isDelivery ? dPass() : vPass(), dt(ACTIVE_DAY, hh, 15)]
       );
     }
     await seedActive(residentIds[1], 'Rico Hernandez', false, 8);
     await seedActive(residentIds[4], 'Grace Canaan', false, 10);
     await seedActive(residentIds[2], 'Lalamove Rider', true, 9);
 
-    // ---- EXPECTED (hindi pa dumating) ----
+    // ---- EXPECTED (hindi pa dumating) — petsa sa loob ng range (Nov 26) ----
     {
       const [reg1] = await pool.query(
         `INSERT INTO VisitorRegistrations (resident_id, registration_type, purpose, expected_date, status)
-         VALUES (?, 'Single', 'Tutor session', ?, 'Expected')`, [residentIds[0], plusDaysISO(1)]
+         VALUES (?, 'Single', 'Tutor session', ?, 'Expected')`, [residentIds[0], dateISO(ACTIVE_DAY)]
       );
       await pool.query(`INSERT INTO VisitorRegistrationDetails (registration_id, visitor_name) VALUES (?, 'Patricia Shiloh')`, [reg1.insertId]);
       const [reg2] = await pool.query(
         `INSERT INTO VisitorRegistrations (resident_id, registration_type, order_id, purpose, expected_date, status)
-         VALUES (?, 'Delivery', 'SHP-77001', 'Appliance delivery', ?, 'Expected')`, [residentIds[3], todayISO()]
+         VALUES (?, 'Delivery', 'SHP-77001', 'Appliance delivery', ?, 'Expected')`, [residentIds[3], dateISO(ACTIVE_DAY)]
       );
       await pool.query(`INSERT INTO VisitorRegistrationDetails (registration_id, visitor_name) VALUES (?, 'Delivery Rider')`, [reg2.insertId]);
     }
 
-    // ---- COMPLAINTS ----
+    // ---- COMPLAINTS (Nov 3–26) ----
     console.log('🌱 Seeding complaints...');
     let compOk = 0;
     for (let i = 0; i < COMP.length; i++) {
       const [category, subject, ctype, status, resolution] = COMP[i];
-      const d = new Date(); d.setDate(d.getDate() - (i * 5 + 3));
-      const incident = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const day = dayFrom(i * 3 + 1);
       try {
         if (await insertFlexible('Complaints', {
           resident_id: residentIds[(i * 7) % residentIds.length],
           category, subject, complaint_type: ctype, description: subject + '.',
-          incident_date: incident, status, resolution, blocklist: 0,
-          created_at: dt(d.getFullYear(), d.getMonth() + 1, d.getDate(), 10, 0),
+          incident_date: dateISO(day), status, resolution, blocklist: 0,
+          created_at: dt(day, 10, 0),
         })) compOk++;
       } catch (e) { if (i === 0) console.warn('   (Complaints skipped:', e.message, ')'); }
     }
 
-    // ---- GUARD REPORTS ----
+    // ---- GUARD REPORTS (Nov 3–26) ----
     console.log('🌱 Seeding guard reports...');
     let repOk = 0;
     for (let i = 0; i < REP.length; i++) {
       const [category, rtype, location, description, status] = REP[i];
-      const d = new Date(); d.setDate(d.getDate() - (i * 6 + 2));
+      const day = dayFrom(i * 4 + 2);
       try {
         if (await insertFlexible('GuardReports', {
           guard_id: GID[i % 2], category, report_type: rtype, location, description, status,
-          created_at: dt(d.getFullYear(), d.getMonth() + 1, d.getDate(), 20, 0),
+          created_at: dt(day, 20, 0),
         })) repOk++;
       } catch (e) { if (i === 0) console.warn('   (GuardReports skipped:', e.message, ')'); }
     }
 
     console.log('✅ Seeding complete!');
+    console.log(`   Date range: ${YEAR}-${pad2(MONTH)}-${pad2(DAY_MIN)} to ${YEAR}-${pad2(MONTH)}-${pad2(DAY_MAX)}`);
     console.log(`   Residents: ${RESIDENT_COUNT}  (resident1..resident${RESIDENT_COUNT} / resident123)`);
     console.log(`   Visitors : ${vCount}   Deliveries: ${dCount}`);
     console.log(`   Complaints: ${compOk}   Guard reports: ${repOk}`);
