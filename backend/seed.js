@@ -769,10 +769,21 @@ async function seed() {
       if (entry < addMin(inst.winStart, 5)) entry = addMin(inst.winStart, 5);
       const latestEntry = addMin(inst.winEnd, -40);
       if (entry > latestEntry) entry = latestEntry;
-      const dur = randInt(25, 90);
+      const dur = randInt(20, 100);
       let exit = addMin(entry, dur);
       const latestExit = addMin(inst.winEnd, -5);
       if (exit > latestExit) exit = latestExit;
+      return track(inst, entry, exit);
+    }
+    // Bawat miyembro ng batch: sariling oras ng pagpasok (0–4 min pagkatapos) at sariling tagal
+    function memberSlot(slot) {
+      const inst = slot.inst;
+      const latestEntry = addMin(inst.winEnd, -40);
+      let entry = addMin(slot.entry, randInt(0, 4));
+      if (entry > latestEntry) entry = addMin(slot.entry, -randInt(1, 4));
+      let exit = addMin(entry, randInt(20, 100));
+      const latestExit = addMin(inst.winEnd, -5);
+      if (exit > latestExit) exit = addMin(latestExit, -randInt(0, 10));
       return track(inst, entry, exit);
     }
     function track(inst, entry, exit) {
@@ -825,8 +836,12 @@ async function seed() {
       for (let m = 0; m < size; m++) names.push(visitorName(nameIdx++));
       for (const n of names) await pool.query(`INSERT INTO VisitorRegistrationDetails (registration_id, visitor_name) VALUES (?, ?)`, [reg.insertId, n]);
       const [arr] = await pool.query(`INSERT INTO Arrivals () VALUES ()`);
+      const used = new Set();
       for (const n of names) {
-        await insertTx({ resId, slot, regId: reg.insertId, arrivalId: arr.insertId, name: n, vtype: 'Visitor', purposeTxt, plateNo: null, pass: vPass() });
+        const ms = memberSlot(slot);
+        while (used.has(fmt(ms.entry) + fmt(ms.exit))) ms.exit = addMin(ms.exit, 1);
+        used.add(fmt(ms.entry) + fmt(ms.exit));
+        await insertTx({ resId, slot: ms, regId: reg.insertId, arrivalId: arr.insertId, name: n, vtype: 'Visitor', purposeTxt, plateNo: null, pass: vPass() });
       }
       return names.length;
     }
@@ -864,44 +879,15 @@ async function seed() {
       }
     }
 
-    // ---- ACTIVE (nasa loob pa) — ACTIVE_DAY, Palma shift ----
-    {
-      const activeList = [
-        { name: 'Rico Hernandez', h: 8, m: 10, delivery: false, res: 1 },
-        { name: 'Grace Canaan', h: 9, m: 20, delivery: false, res: 4 },
-        { name: 'Lalamove Rider', h: 10, m: 5, delivery: true, res: 2 },
-      ];
-      const pInst = getInst('P', ACTIVE_DAY);
-      pInst.open = true;
-      for (const a of activeList) {
-        const entry = makeDate(ACTIVE_DAY, a.h, a.m);
-        track(pInst, entry, entry);
-        const [reg] = await pool.query(
-          `INSERT INTO VisitorRegistrations (resident_id, registration_type, order_id, purpose, expected_date, status)
-           VALUES (?, ?, ?, ?, ?, 'Active')`,
-          [residentIds[a.res], a.delivery ? 'Delivery' : 'Single', a.delivery ? 'PH-ACTIVE-01' : null,
-           a.delivery ? 'Package delivery' : 'Family visit', dateISO(ACTIVE_DAY)]
-        );
-        await pool.query(`INSERT INTO VisitorRegistrationDetails (registration_id, visitor_name) VALUES (?, ?)`, [reg.insertId, a.name]);
-        await pool.query(
-          `INSERT INTO VisitorTransactions
-            (resident_id, guard_id, gate_id, registration_id, visitor_name, visitor_type, purpose, plate_number, pass_number, entry_time, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active')`,
-          [residentIds[a.res], pInst.guardId, pInst.gateId, reg.insertId, a.name.toUpperCase(),
-           a.delivery ? 'Delivery' : 'Visitor', a.delivery ? 'Package delivery' : 'Family visit',
-           a.delivery ? plate() : null, a.delivery ? dPass() : vPass(), fmt(entry)]
-        );
-      }
-    }
-
     // ---- GUARD SHIFT LOGS (time in / time out) ----
     const gsCols = await tableCols('GuardShifts');
     if (!gsCols.length) console.warn('⚠️ GuardShifts table hindi nahanap — walang time in/out na na-seed.');
     let gsCount = 0;
     for (const inst of [...instances.values()].sort((a, b) => a.winStart - b.winStart)) {
-      const timeIn = addMin(inst.winStart, -randInt(0, 8));                 // log in bago mag-shift
-      const endBase = addMin(inst.winEnd, randInt(0, 6));                   // log out pagkatapos ng shift
-      const timeOut = inst.open ? null : fmt(inst.lastOut && inst.lastOut > endBase ? addMin(inst.lastOut, 3) : endBase);
+      const timeIn = addMin(inst.winStart, -randInt(3, 12));                // log in ilang minuto bago mag-shift
+      let timeOutD = addMin(inst.winEnd, randInt(1, 12));                   // log out pagkatapos ng shift
+      if (inst.lastOut && timeOutD < addMin(inst.lastOut, 4)) timeOutD = addMin(inst.lastOut, randInt(4, 12));
+      const timeOut = fmt(timeOutD);
       if (await insertFlexible('GuardShifts', { guard_id: inst.guardId, time_in: fmt(timeIn), ended_at: timeOut })) gsCount++;
     }
 
