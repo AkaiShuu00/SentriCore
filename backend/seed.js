@@ -673,7 +673,15 @@ async function setGuardShift(guardId, def) {
   if (sets.length) await pool.query(`UPDATE Guards SET ${sets.join(', ')} WHERE guard_id = ?`, [...vals, guardId]);
 }
 
-async function cleanup(guardIds) {
+// Ginagawang UTC-based na Date ang time_in (string man o Date object galing sa driver)
+function wallToDate(raw) {
+  if (raw instanceof Date) return new Date(Date.UTC(raw.getFullYear(), raw.getMonth(), raw.getDate(), raw.getHours(), raw.getMinutes(), raw.getSeconds()));
+  return new Date(String(raw).replace(' ', 'T') + 'Z');
+}
+
+async function cleanup(guardMap) {
+  const guardIds = Object.values(guardMap).map((g) => g.guardId);
+  const defById = Object.fromEntries(Object.values(guardMap).map((g) => [g.guardId, g.def]));
   console.log('🧹 Cleaning previous demo residents + their data (admin untouched)...');
   const [users] = await pool.query(
     `SELECT user_id FROM Users WHERE username IN (${RESIDENT_USERS.map(() => '?').join(',')})`,
@@ -707,6 +715,25 @@ async function cleanup(guardIds) {
       [guardIds, `${YEAR}-11-16 00:00:00`, `${YEAR}-11-27 00:00:00`]
     );
   } catch (e) { console.warn('   (GuardShifts cleanup skipped:', e.message, ')'); }
+  // Isara ang lahat ng BUKAS pang shift ng tatlong guard (halimbawa galing sa naunang login/test),
+  // ilagay ang time out sa oras ng shift end nila pagkatapos ng time in.
+  try {
+    const [open] = await pool.query(
+      `SELECT shift_id, guard_id, time_in FROM GuardShifts WHERE guard_id IN (?) AND time_out IS NULL`, [guardIds]
+    );
+    for (const row of open) {
+      const def = defById[row.guard_id];
+      if (!def) continue;
+      const tin = wallToDate(row.time_in);
+      let end = Date.UTC(tin.getUTCFullYear(), tin.getUTCMonth(), tin.getUTCDate(), def.end, 0);
+      if (end <= tin.getTime()) end += 24 * 60 * 60 * 1000;
+      const shiftMs = ((def.end - def.start + 24) % 24) * 3600000;   // haba ng shift (oras)
+      if (end - tin.getTime() > shiftMs) end = tin.getTime() + shiftMs; // hindi lalampas sa haba ng shift
+      const ended = new Date(end + randInt(1, 12) * 60000);
+      await pool.query(`UPDATE GuardShifts SET time_out = ? WHERE shift_id = ?`, [fmt(ended), row.shift_id]);
+    }
+    if (open.length) console.log(`   Closed ${open.length} open guard shift(s) left from earlier logins.`);
+  } catch (e) { console.warn('   (open GuardShifts close skipped:', e.message, ')'); }
   // Tanggalin lang ang dating seeded guard reports (exact description match)
   try {
     const descs = REP.map((r) => r[3]);
@@ -720,7 +747,7 @@ async function seed() {
     const guardIds = Object.values(guardMap).map((g) => g.guardId);
     console.log('👮 Guards:', Object.values(guardMap).map((g) => `${g.def.name} (${g.def.label})`).join(' | '));
 
-    await cleanup(guardIds);
+    await cleanup(guardMap);
     for (const g of Object.values(guardMap)) await setGuardShift(g.guardId, g.def);
 
     // ---- RESIDENTS (500) ----
@@ -888,7 +915,7 @@ async function seed() {
       let timeOutD = addMin(inst.winEnd, randInt(1, 12));                   // log out pagkatapos ng shift
       if (inst.lastOut && timeOutD < addMin(inst.lastOut, 4)) timeOutD = addMin(inst.lastOut, randInt(4, 12));
       const timeOut = fmt(timeOutD);
-      if (await insertFlexible('GuardShifts', { guard_id: inst.guardId, time_in: fmt(timeIn), ended_at: timeOut })) gsCount++;
+      if (await insertFlexible('GuardShifts', { guard_id: inst.guardId, time_in: fmt(timeIn), time_out: timeOut })) gsCount++;
     }
 
     // ---- COMPLAINTS (Nov 3–26) ----

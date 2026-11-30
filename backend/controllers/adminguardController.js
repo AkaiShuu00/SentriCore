@@ -61,6 +61,12 @@ function setShiftFields(target, names, shift) {
   }
 }
 
+// Guard na may BUKAS na shift (time_out IS NULL) = On Duty
+async function openGuardIds() {
+  const [rows] = await pool.query(`SELECT DISTINCT guard_id FROM GuardShifts WHERE time_out IS NULL`);
+  return new Set(rows.map((r) => r.guard_id));
+}
+
 // GET /api/admin/guards  (Admin) - list guards (kasama contact/email/photo kung meron)
 async function listGuards(req, res) {
   try {
@@ -70,6 +76,7 @@ async function listGuards(req, res) {
        LEFT JOIN Users u ON u.user_id = g.user_id
        ORDER BY g.full_name ASC`
     );
+    const open = await openGuardIds();
     res.json(rows.map((g) => {
       const shiftStr = g.shift_schedule || g.schedule
         || ((g.shift_start && g.shift_end) ? `${String(g.shift_start).slice(0, 5)} - ${String(g.shift_end).slice(0, 5)}` : '');
@@ -79,8 +86,8 @@ async function listGuards(req, res) {
         gate: g.gate_id ? `Gate ${g.gate_id}` : '—',
         gateId: g.gate_id,
         shift: shiftStr || '—',
-        // AUTOMATIC — base sa oras ngayon (PH) vs shift window
-        status: computeDuty(shiftStr),
+        // Base sa time in/time out records: bukas na shift = On Duty
+        status: open.has(g.guard_id) ? 'On Duty' : 'Off Duty',
         username: g.username,
         contact: g.phone_number || '',
         employeeId: g.employee_id || '',

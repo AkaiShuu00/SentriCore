@@ -123,7 +123,7 @@ async function getOnDutyGuards(req, res) {
       `SELECT g.guard_id, g.full_name, g.phone_number, gt.gate_name
        FROM Guards g
        LEFT JOIN Gates gt ON gt.gate_id = g.gate_id
-       WHERE g.status = 'Active'
+       WHERE g.guard_id IN (SELECT guard_id FROM GuardShifts WHERE time_out IS NULL)
        ORDER BY g.guard_id`
     );
     res.json(rows.map((r) => ({ ...r, phone_number: decrypt(r.phone_number) })));
@@ -154,6 +154,12 @@ function dutyFromShift(g) {
   return on ? 'ON DUTY' : 'OFF DUTY';
 }
 
+// Mga guard na may BUKAS na shift (time_out IS NULL) = On Duty; wala = Off Duty.
+async function openGuardIds() {
+  const [rows] = await pool.query(`SELECT DISTINCT guard_id FROM GuardShifts WHERE time_out IS NULL`);
+  return new Set(rows.map((r) => r.guard_id));
+}
+
 // GET /api/guards/directory  (Resident/Guard) - LAHAT ng guards + status para sa Contact Guard screen.
 // Nagbabalik ng hugis na direktang nababasa ng ContactGuard.jsx (name/phone/email/gate/status).
 // Status = AUTOMATIC base sa custom shift na itinakda ni admin (hindi na Guards.status),
@@ -170,6 +176,7 @@ async function getGuardDirectory(req, res) {
       (r.shift_start && r.shift_end)
         ? `${String(r.shift_start).slice(0, 5)} - ${String(r.shift_end).slice(0, 5)}`
         : (r.shift_schedule || r.schedule || '-');
+    const open = await openGuardIds();
     const guards = rows.map((r) => ({
       guardId: r.guard_id,
       name: r.full_name || 'Guard',
@@ -177,7 +184,7 @@ async function getGuardDirectory(req, res) {
       email: r.email || '',
       gate: r.gate_name || (r.gate_id != null ? `Gate ${r.gate_id}` : '-'),
       shift: shiftLabel(r),
-      status: dutyFromShift(r),
+      status: open.has(r.guard_id) ? 'ON DUTY' : 'OFF DUTY',
     }));
     res.json(guards);
   } catch (err) {
